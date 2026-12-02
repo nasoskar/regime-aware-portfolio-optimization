@@ -5,7 +5,7 @@ import wandb
 from wandb.integration.sb3 import WandbCallback
 import numpy as np
 
-VERSION = 'vix_only' # soft_probabilities, hard_labels
+VERSION = 'hard_labels' # vix_only, soft_probabilities, hard_labels
 SEED = [0,12,25,38,42]
 
 # environment
@@ -31,7 +31,7 @@ config = {
 
 for seed in SEED:
 
-    env = PortfolioEnv(df, VERSION, 'training')
+    env = PortfolioEnv(df, VERSION, 'training', regime_window=)
     run_config = {**config, "seed": seed}
 
     run = wandb.init(
