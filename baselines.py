@@ -1,65 +1,77 @@
+# baselines.py
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 from environment import PortfolioEnv
 from metrics import compute_metrics
 
-COLS = ['SPY', 'EFA', 'VNQ', 'BIL', 'TLT', 'LQD', 'GLD', 'DBC']
-test = pd.read_csv('test_dataset.csv', parse_dates=['Date'])
-full = pd.read_csv('full_dataset.csv', parse_dates=['Date'])
+ASSETS = ['SPY', 'EFA', 'VNQ', 'BIL', 'TLT', 'LQD', 'GLD', 'DBC']
+LOOKBACK = 20
 
-rows = []
 
-# 1. Equal-weight, buy and hold (zero action every day)
-env = PortfolioEnv(test, 'vanilla', 'testing', k=1)
-obs, info = env.reset()
-r_ew = []
-done = False
-while not done:
-    obs, reward, terminated, truncated, info = env.step(np.zeros(env.n_assets, dtype=np.float32))
-    r_ew.extend(info['daily_returns'])
-    done = terminated or truncated
-r_ew = np.array(r_ew)
-rows.append({'name': 'equal_weight_hold', 'seed': 0, **compute_metrics(r_ew)})
-
-# 2. SPY, buy and hold, over the same days
-spy = env.raw_returns[env.lookback_window : env.lookback_window + len(r_ew), 0]
-rows.append({'name': 'spy_hold', 'seed': 0, **compute_metrics(spy)})
-
-# 3. Min-variance Markowitz: long-only, 40% cap, 252-day window, monthly rebalance, 10 bps
 def min_var_weights(cov, cap=0.4):
     n = cov.shape[0]
-    cons = ({'type': 'eq', 'fun': lambda w: w.sum() - 1},)
-    res = minimize(lambda w: w @ cov @ w, np.full(n, 1 / n),
-                   bounds=[(0, cap)] * n, constraints=cons, method='SLSQP')
-    return res.x
+    res = minimize(lambda w: w @ cov @ w, np.ones(n) / n, method='SLSQP',
+                   bounds=[(0, cap)] * n,
+                   constraints={'type': 'eq', 'fun': lambda w: w.sum() - 1})
+    w = np.clip(res.x, 0, cap)
+    return w / w.sum()
 
-def min_var_baseline(full_df, play_dates, cols, window=252, every=21, cost=0.001, cap=0.4):
-    R = full_df.set_index('Date')[cols]
-    w = np.full(len(cols), 1 / len(cols))          # same start as the agents: equal weights
-    returns, volumes = [], []
-    for i, d in enumerate(play_dates):
-        fee = 0.0
-        if i % every == 0:                         # rebalance once a month
-            past = R.loc[:d].iloc[:-1].tail(window)    # only days strictly before d
-            target = min_var_weights(np.cov(past.values, rowvar=False), cap)
-            vol = np.abs(target - w).sum()
-            fee = vol * cost
-            volumes.append(vol)
+
+def min_var_baseline(R, start, n_days, window=252, every=21, cost=0.001):
+    """R: daily returns of every day in train+test; start: index of the first play day."""
+    w = np.ones(R.shape[1]) / R.shape[1]          # starts equal-weight, pays the cost to move
+    rets, turns = [], []
+    for j in range(n_days):
+        g = start + j
+        turnover = 0.0
+        if j % every == 0:                         # monthly re-optimisation, past data only
+            target = min_var_weights(np.cov(R[g - window:g].T))
+            turnover = np.abs(target - w).sum()    # new target vs drifted weights
             w = target
-        r = R.loc[d].values
-        returns.append(w @ r - fee)
+        r = R[g]
+        rets.append(w @ r - cost * turnover)
+        turns.append(turnover)
         w = w * (1 + r)
-        w = w / w.sum()                            
-    return np.array(returns), volumes
+        w = w / w.sum()                            # weights drift with prices
+    return np.array(rets), np.array(turns)
 
-play_dates = test['Date'].iloc[20:len(test) - 1]
-r_mv, vols = min_var_baseline(full, play_dates, COLS)
-assert len(r_mv) == len(r_ew), (len(r_mv), len(r_ew))   
-rows.append({'name': 'min_variance', 'seed': 0, **compute_metrics(r_mv, vols, k=21)})
 
-results = pd.DataFrame(rows)
-print(results)
-results.to_csv('test_results_baselines.csv', index=False)
-pd.DataFrame({'equal_weight_hold': r_ew, 'spy_hold': spy, 'min_variance': r_mv}).to_csv(
-    'test_daily_returns_baselines.csv', index=False)
+rows, daily = [], []
+for i in range(1, 5):
+    train = pd.read_csv(f'folds/fold{i}_train.csv', parse_dates=['Date'])
+    test = pd.read_csv(f'folds/fold{i}_test.csv', parse_dates=['Date'])
+
+    # equal-weight hold = zero action every day
+    env = PortfolioEnv(test, 'vanilla', 'testing', k=1)
+    obs, info = env.reset()
+    r_ew, t_ew = [], []
+    done = False
+    while not done:
+        obs, reward, terminated, truncated, info = env.step(np.zeros(env.n_assets, dtype=np.float32))
+        r_ew.extend(info['daily_returns'])
+        t_ew.append(info['turnover'])
+        done = terminated or truncated
+    r_ew = np.array(r_ew)
+    n = len(r_ew)
+
+    # SPY hold
+    r_spy = env.raw_returns[LOOKBACK:LOOKBACK + n, 0]
+
+    # min-variance
+    R = pd.concat([train, test], ignore_index=True)[ASSETS].values
+    r_mv, t_mv = min_var_baseline(R, start=len(train) + LOOKBACK, n_days=n)
+
+    assert n == len(r_spy) == len(r_mv), 'baselines cover different days'
+    dates = test['Date'].iloc[LOOKBACK:LOOKBACK + n].values
+
+    for name, r, t in [('equal_weight', r_ew, np.array(t_ew)),
+                       ('spy_hold', r_spy, np.zeros(n)),
+                       ('min_variance', r_mv, t_mv)]:
+        rows.append({'fold': i, 'model': name, 'days': n, **compute_metrics(r, t)})
+        daily.append(pd.DataFrame({'fold': i, 'Date': dates, 'model': name, 'return': r}))
+
+res = pd.DataFrame(rows)
+res.to_csv('test_results_baselines.csv', index=False)
+pd.concat(daily).to_csv('test_daily_returns_baselines.csv', index=False)
+print(res.round(3).to_string(index=False))
