@@ -11,8 +11,8 @@ class PortfolioEnv(gym.Env): # inherits from gymnasium
         self.cost_rate = 0.001
         self.raw_returns = df[['SPY', 'EFA', 'VNQ', 'BIL', 'TLT', 'LQD', 'GLD', 'DBC']].to_numpy()
         self.version = version
-        self.obs_returns = self.raw_returns * 100 
-        self.no_obs = self.lookback_window * self.raw_returns.shape[1] + self.raw_returns.shape[1]  
+        self.obs_returns = self.raw_returns * 100 # scaling returns to percentages so the network's inputs aren't tiny numbers
+        self.no_obs = self.lookback_window * self.raw_returns.shape[1] + self.raw_returns.shape[1]  # 168
         self.n_assets = self.raw_returns.shape[1]
         self.weights = np.full(self.n_assets, 1/self.n_assets) # equal weights in initialization
         self.dates = df['Date'].to_numpy()
@@ -20,7 +20,7 @@ class PortfolioEnv(gym.Env): # inherits from gymnasium
         self.regime_window = regime_window
         self.k = k
         self.reward_type = reward_type # defines the reward of the agent
-        self.risk_aversion = risk_aversion # a bigger value punishes the agent more
+        self.risk_aversion = risk_aversion # lambda in penalty reward formula penalizing how strongly volatile days are punished
 
         self.flag = flag # either training or testing
         if self.flag == 'training': 
@@ -45,40 +45,41 @@ class PortfolioEnv(gym.Env): # inherits from gymnasium
         else:
             raise ValueError("Version not supported.")
 
-        self.no_obs += self.regime.shape[1] * self.regime_window
+        self.no_obs += self.regime.shape[1] * self.regime_window # adding the regime inputs
 
-        self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self.n_assets,), dtype=np.float32) # continuous values
-        self.observation_space = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(self.no_obs,), dtype=np.float32)
+        self.action_space = gym.spaces.Box(low=-1.0, high=1.0, shape=(self.n_assets,), dtype=np.float32) # continuous values -1 to +1, weight updates
+        self.observation_space = gym.spaces.Box(low=-np.inf, high=np.inf, shape=(self.no_obs,), dtype=np.float32) #input size
 
     def get_observation(self):
         
         regime_part = self.regime[self.t - self.regime_window + 1 : self.t + 1].flatten()
-        r = np.concatenate([self.obs_returns[self.t - self.lookback_window : self.t].flatten(),
+        r = np.concatenate([self.obs_returns[self.t - self.lookback_window : self.t].flatten(), #returns of the 20 days before day t
         self.weights, regime_part])
         r = r.astype(np.float32)
         return r
 
-    def reset(self, seed=None, options=None):
+    def reset(self, seed=None, options=None): # runs at the start of every ep, sets the env back to its start date
         super().reset(seed=seed)
 
-        self.weights = np.full(self.n_assets, 1/self.n_assets)
+        self.weights = np.full(self.n_assets, 1/self.n_assets) #resets weights to equal
+
         if self.flag == 'training':
             self.t = self.np_random.integers(self.lookback_window, (len(self.dates) - self.episode_length - 1))  #for training pick a random start, leaving room for 252 days.
         elif self.flag == 'testing':
-            self.t = self.lookback_window
+            self.t = self.lookback_window # always at day 20
         observation = self.get_observation() 
         self.steps = 0
         info = {}
 
         return observation, info
 
-    def step(self, action):
+    def step(self, action): #decision of the agent, sets new weights
 
         self.steps += 1
         terminated = False # a market never ends
         info = {}
         probabilities = softmax(np.log(self.weights + 1e-8) + action * 0.5)
-        probabilities = np.minimum(probabilities, 0.4)
+        probabilities = np.minimum(probabilities, 0.4) #40% cap on weights
         probabilities = probabilities / probabilities.sum()
         daily = []
 
@@ -86,7 +87,7 @@ class PortfolioEnv(gym.Env): # inherits from gymnasium
         trading_fee = traded_volume * self.cost_rate
         w = probabilities
 
-        for i in range(self.k):
+        for i in range(self.k): # the 5-day loop
             if self.t >= len(self.dates) - 1:
                 break
             r = self.raw_returns[self.t]

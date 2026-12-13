@@ -1,0 +1,12 @@
+recurrentPPO_train/
+.venv
+__pycache__/
+figures/
+datasets/
+models/
+runs/
+*.csv
+train/
+tune/
+tuning/
+wandb/
