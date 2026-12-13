@@ -1,39 +1,60 @@
+# test.py
+# Usage: python test.py
+import os
+import numpy as np
 import pandas as pd
 from stable_baselines3 import PPO
-from environment import PortfolioEnv      
-import numpy as np
+from environment import PortfolioEnv
 from metrics import compute_metrics
 
-VERSION = ['soft_probabilities', 'hard_labels', 'vix_only', 'trend', 'macro']
-SEED = [0,12,25,38,42]
-K = 1
-rows = []     
-daily_returns = {}
-df = pd.read_csv('test_dataset.csv', parse_dates=['Date'])
+FOLDS = [1, 2, 3, 4]
+WINDOWS = [1, 20]
+ALL_VERSIONS = ['vanilla', 'vix_only', 'hard_labels', 'soft_probabilities', 'trend', 'macro']
+SEEDS = [0, 12, 25, 38, 42]
+K = 5
+LOOKBACK = 20
 
-for version in VERSION:
-    for seed in SEED:
+os.makedirs('results', exist_ok=True)
 
-        name = f'{version}_regimehist'
-        env = PortfolioEnv(df, version, 'testing', regime_window=20, k=K)
-        model = PPO.load(f'train/final{version}_regimehist_seed{seed}.zip', device='cpu')
+for window in WINDOWS:
+    versions = ALL_VERSIONS if window == 1 else [v for v in ALL_VERSIONS if v != 'vanilla']
+    rows, daily = [], []
 
-        obs, info = env.reset()
-        done = False
-        returns = []
-        turnovers = []
+    for fold in FOLDS:
+        test_df = pd.read_csv(f'folds/fold{fold}_test.csv', parse_dates=['Date'])
 
-        while not done:
-            action, _ = model.predict(obs, deterministic=True)
-            obs, reward, terminated, truncated, info = env.step(action)
-            done = terminated or truncated
-            turnovers.append(info['turnover'])
-            returns.extend(info['daily_returns'])
+        for version in versions:
+            for seed in SEEDS:
+                path = f'models/fold{fold}/ppo_{version}_w{window}_seed{seed}.zip'
+                if not os.path.exists(path):
+                    print('missing:', path)
+                    continue
 
-        returns = np.array(returns)
-        daily_returns[f'{name}_s{seed}'] = returns        
-        rows.append({'name': name, 'seed': seed, **compute_metrics(returns, turnovers, K)})
+                model = PPO.load(path, device='cpu')
+                env = PortfolioEnv(test_df, version, 'testing', regime_window=window, k=K)
+                obs, info = env.reset()
+                returns, turnovers, done = [], [], False
+                while not done:
+                    action, _ = model.predict(obs, deterministic=True)
+                    obs, reward, terminated, truncated, info = env.step(action)
+                    returns.extend(info['daily_returns'])
+                    turnovers.append(info['turnover'])
+                    done = terminated or truncated
 
-pd.DataFrame(rows).to_csv('test_results_regimehist.csv', index=False)
-pd.DataFrame(daily_returns).to_csv('test_daily_returns_regimehist.csv', index=False)
+                m = compute_metrics(returns, turnovers, k=K)
+                rows.append({'fold': fold, 'learner': 'ppo', 'version': version, 'window': window,
+                             'seed': seed, 'days': len(returns), **m})
+                dates = test_df['Date'].iloc[LOOKBACK:LOOKBACK + len(returns)].values
+                daily.append(pd.DataFrame({'fold': fold, 'Date': dates, 'learner': 'ppo',
+                                           'version': version, 'window': window, 'seed': seed,
+                                           'return': returns}))
+                print(f'fold {fold} | {version} w{window} seed {seed} | '
+                      f'sharpe {m["sharpe"]:.3f} | turnover {m["turnover"]:.4f} | days {len(returns)}')
 
+    res = pd.DataFrame(rows)
+    res.to_csv(f'results/ppo_w{window}.csv', index=False)
+    pd.concat(daily).to_csv(f'results/ppo_w{window}_daily.csv', index=False)
+    print(f'\n=== window {window}: mean sharpe by fold and version')
+    print(res.groupby(['version', 'fold'])['sharpe'].agg(['mean', 'std']).round(3).unstack('fold'))
+
+print('testing finished')

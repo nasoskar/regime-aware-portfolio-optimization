@@ -1,3 +1,8 @@
+'''
+   Builds the dataset for each of the four walk-forward folds.
+   For every fold, it computes all the regime signals using only that
+   fold's training data, then saves a train and test csv file
+'''
 import os
 import numpy as np
 import pandas as pd
@@ -8,7 +13,7 @@ from scipy.stats import multivariate_normal
 
 ASSETS = ['SPY', 'EFA', 'VNQ', 'BIL', 'TLT', 'LQD', 'GLD', 'DBC']
 
-FOLDS = [  
+FOLDS = [  #fold periods
     ('2012-12-31', '2013-01-01', '2015-12-31'),
     ('2015-12-31', '2016-01-01', '2018-12-31'),
     ('2018-12-31', '2019-01-01', '2021-12-31'),
@@ -41,7 +46,8 @@ base = pd.read_csv('full_dataset.csv', parse_dates=['Date'])
 base = base[['Date'] + ASSETS + ['trend_regime']]
 base = base.rename(columns={'trend_regime': 'trend_state'})
 
-def forward_filter(model, X):
+def forward_filter(model, X): 
+    #avoiding look-ahead, the forward filter updates the state probabilities one day at a time, using only data up to that day.
     n, K = len(X), model.n_components
     B = np.column_stack([multivariate_normal(model.means_[k], model.covars_[k], allow_singular=True).pdf(X)
                          for k in range(K)])
@@ -49,8 +55,10 @@ def forward_filter(model, X):
     a = model.startprob_ * B[0]
     alpha[0] = a / a.sum()
     for t in range(1, n):
-        a = (alpha[t - 1] @ model.transmat_) * B[t]
-        alpha[t] = a / a.sum()
+        #each day takes yesterday's belief, moves it forward with the transition matrix and multiplies 
+        #by how likely today's data is in each state
+        a = (alpha[t - 1] @ model.transmat_) * B[t] 
+        alpha[t] = a / a.sum() # normalization
     return alpha
 
 
@@ -105,7 +113,7 @@ def market_regime(regime, train_end):
     belief = belief[:, order]
     out = pd.DataFrame(belief, index=regime.index, columns=['p_state0', 'p_state1', 'p_state2'])
     out['hard_state'] = belief.argmax(axis=1)
-    out = out.shift(1).dropna()                          # one-day lag
+    out = out.shift(1).dropna()   # one-day lag
     out['hard_state'] = out['hard_state'].astype(int)
     return out.reset_index()
 

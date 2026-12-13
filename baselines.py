@@ -1,4 +1,3 @@
-# baselines.py
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -9,36 +8,43 @@ ASSETS = ['SPY', 'EFA', 'VNQ', 'BIL', 'TLT', 'LQD', 'GLD', 'DBC']
 LOOKBACK = 20
 
 
-def min_var_weights(cov, cap=0.4):
-    n = cov.shape[0]
-    res = minimize(lambda w: w @ cov @ w, np.ones(n) / n, method='SLSQP',
+def min_var_weights(cov, cap=0.4): #Markowitz min-variance
+    n = cov.shape[0] #covariance matrix of assets
+    res = minimize(lambda w: w @ cov @ w, np.ones(n) / n, method='SLSQP', #optimiser to minimize the portfolio var. (wΣw)
                    bounds=[(0, cap)] * n,
                    constraints={'type': 'eq', 'fun': lambda w: w.sum() - 1})
-    w = np.clip(res.x, 0, cap)
+    w = np.clip(res.x, 0, cap) #weights must sum to 1, 40% cap
     return w / w.sum()
 
 
-def min_var_baseline(R, start, n_days, window=252, every=21, cost=0.001):
-    """R: daily returns of every day in train+test; start: index of the first play day."""
-    w = np.ones(R.shape[1]) / R.shape[1]          # starts equal-weight, pays the cost to move
+def min_var_baseline(R, start, n_days, window=252, every=21, cost=0.001): #runs it over time
+    """
+    R: daily returns of every day in train & test
+    start: index of the first play day
+    every: every 21 trad. days it reoptimizes
+    window: uses last window days of returns to reoptimize
+    """
+    w = np.ones(R.shape[1]) / R.shape[1]  # starts equal-weight, pays the cost to move
     rets, turns = [], []
     for j in range(n_days):
         g = start + j
         turnover = 0.0
-        if j % every == 0:                         # monthly re-optimisation, past data only
+        if j % every == 0:   # monthly re-optimisation, past data only
             target = min_var_weights(np.cov(R[g - window:g].T))
-            turnover = np.abs(target - w).sum()    # new target vs drifted weights
+            turnover = np.abs(target - w).sum()  # new target vs drifted weights
             w = target
         r = R[g]
         rets.append(w @ r - cost * turnover)
         turns.append(turnover)
         w = w * (1 + r)
-        w = w / w.sum()                            # weights drift with prices
+        w = w / w.sum()  # weights drift with prices
     return np.array(rets), np.array(turns)
 
 
 rows, daily = [], []
-for i in range(1, 5):
+for i in range(1, 5): # main loop over the four folds
+
+    #loading the datasets
     train = pd.read_csv(f'folds/fold{i}_train.csv', parse_dates=['Date'])
     test = pd.read_csv(f'folds/fold{i}_test.csv', parse_dates=['Date'])
 
@@ -59,15 +65,13 @@ for i in range(1, 5):
     r_spy = env.raw_returns[LOOKBACK:LOOKBACK + n, 0]
 
     # min-variance
-    R = pd.concat([train, test], ignore_index=True)[ASSETS].values
+    R = pd.concat([train, test], ignore_index=True)[ASSETS].values #the first test days have a full year of history for the covariance
     r_mv, t_mv = min_var_baseline(R, start=len(train) + LOOKBACK, n_days=n)
 
-    assert n == len(r_spy) == len(r_mv), 'baselines cover different days'
+    assert n == len(r_spy) == len(r_mv) #makes sure all three baselines cover exactly the same number of days.
     dates = test['Date'].iloc[LOOKBACK:LOOKBACK + n].values
 
-    for name, r, t in [('equal_weight', r_ew, np.array(t_ew)),
-                       ('spy_hold', r_spy, np.zeros(n)),
-                       ('min_variance', r_mv, t_mv)]:
+    for name, r, t in [('equal_weight', r_ew, np.array(t_ew)), ('spy_hold', r_spy, np.zeros(n)), ('min_variance', r_mv, t_mv)]:
         rows.append({'fold': i, 'model': name, 'days': n, **compute_metrics(r, t)})
         daily.append(pd.DataFrame({'fold': i, 'Date': dates, 'model': name, 'return': r}))
 
