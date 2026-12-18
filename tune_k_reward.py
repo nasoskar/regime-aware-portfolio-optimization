@@ -1,5 +1,3 @@
-# tune_k_reward.py
-# Usage: python tune_k_reward.py --fold 1 [--dry]
 import sys
 import json
 import numpy as np
@@ -16,13 +14,14 @@ PROJECT = 'regime-ppo-tuning-k-reward'
 KS = [1, 5, 21]
 REWARDS = ['return', 'penalty']
 SEEDS = [0, 12, 25, 38, 42]
-VAL_DAYS = 504                      # last ~2 years of the fold's training data
+VAL_DAYS = 504   # last 2 years of the fold's training data
 BUDGET = {1: (200_000, 2048), 5: (40_000, 512), 21: (10_000, 128)}
 
 # split this fold's training data into tuning-train and validation
-fold_train = pd.read_csv(f'folds/fold{FOLD}_train.csv', parse_dates=['Date'])
+fold_train = pd.read_csv(f'folds/fold{FOLD}_train.csv', parse_dates=['Date']) # it was run only for fold 1
 train_df = fold_train.iloc[:-VAL_DAYS].reset_index(drop=True)
 val_df = fold_train.iloc[-VAL_DAYS:].reset_index(drop=True)
+
 print(f'fold {FOLD}: tune-train {train_df.Date.min().date()} to {train_df.Date.max().date()} '
       f'({len(train_df)} days), val {val_df.Date.min().date()} to {val_df.Date.max().date()}')
 
@@ -49,7 +48,7 @@ for k in KS:
             config = {'fold': FOLD, 'version': 'vanilla', 'k': k, 'reward_type': reward,
                       'seed': seed, 'total_timesteps': steps, 'n_steps': n_steps,
                       'batch_size': 64, 'learning_rate': 3e-4, 'gamma': 0.99, 'target_kl': 0.03}
-            run = wandb.init(project=PROJECT, config=config,
+            run = wandb.init(project=PROJECT, config=config, #intialize wandb run
                              name=f'fold{FOLD}_k{k}_{reward}_seed{seed}',
                              group=f'fold{FOLD}_k{k}_{reward}',
                              sync_tensorboard=True, reinit=True)
@@ -60,7 +59,7 @@ for k in KS:
                         tensorboard_log=f'runs/{run.id}')
             model.learn(total_timesteps=steps, callback=WandbCallback(verbose=0))
 
-            m = evaluate(model, val_df, k)
+            m = evaluate(model, val_df, k) #evaluate on validation dataset
             wandb.log({f'val/{key}': value for key, value in m.items()})
             run.finish()
 

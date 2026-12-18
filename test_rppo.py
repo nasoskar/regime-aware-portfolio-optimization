@@ -1,5 +1,3 @@
-# test_rppo.py
-# Usage: python test_rppo.py
 import os
 import numpy as np
 import pandas as pd
@@ -31,7 +29,7 @@ for fold in FOLDS:
             env = PortfolioEnv(test_df, version, 'testing', regime_window=WINDOW, k=K)
             obs, info = env.reset()
 
-            lstm_state = None                          # the LSTM's memory, empty at the start
+            lstm_state = None  # the LSTM's memory, empty at the start
             episode_start = np.ones((1,), dtype=bool)  # tells the LSTM a new episode begins
             returns, turnovers, done = [], [], False
             while not done:

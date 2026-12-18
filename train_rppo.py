@@ -1,5 +1,3 @@
-# train_rppo.py
-# Usage: python train_rppo.py
 import os
 os.environ['OMP_NUM_THREADS'] = '1'
 import torch
@@ -14,7 +12,7 @@ import sys
 FOLDS = [int(sys.argv[sys.argv.index('--fold') + 1])] if '--fold' in sys.argv else [1, 2, 3, 4]
 VERSIONS = ['vanilla', 'vix_only', 'hard_labels', 'soft_probabilities', 'trend', 'macro']
 SEEDS = [0, 12, 25, 38, 42]
-WINDOW = 1                        # today's regime only; the LSTM provides the memory
+WINDOW = 1  # today's regime only; the LSTM provides the memory
 
 # same settings as PPO
 K, REWARD = 5, 'penalty'
